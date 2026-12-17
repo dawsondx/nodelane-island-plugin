@@ -1,7 +1,7 @@
 # 在本地复用已验签包的未改动 DLL 和图标，签名身份由本机凭据管理器保存。
 param(
     [Parameter(Mandatory)] [string] $Cli,
-    [string] $Version = '0.3.0'
+    [string] $Version = '0.3.1'
 )
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw '需要三段数字版本号' }
