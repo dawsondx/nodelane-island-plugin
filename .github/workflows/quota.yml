@@ -1,0 +1,44 @@
+name: Quota on Windows
+on:
+  push:
+    branches: [codex/qa-quota]
+permissions:
+  contents: read
+jobs:
+  quota:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: island-plugins
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: dawsondx/nodelane-island
+          ref: fa3dc0970d31436b9cee4079f7dfc2299bb76de1
+          path: island
+          submodules: true
+          persist-credentials: false
+      - name: Quota integration
+        working-directory: island-plugins/qa/host
+        run: cargo test --locked --test plugin_quota
+      - name: Build verifier
+        working-directory: island
+        if: always()
+        run: cargo build --locked -p island --bin island-cli
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: island-cli
+          path: |
+            island/target/debug/island-cli.exe
+            island/target/debug/lua51.dll
+          retention-days: 2
+      - name: Formatting and lint
+        working-directory: island-plugins/qa/host
+        if: always()
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo clippy --workspace --all-targets --locked -- -D warnings
