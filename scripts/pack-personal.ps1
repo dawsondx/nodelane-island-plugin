@@ -1,7 +1,7 @@
-# 在本地复用已验签包的未改动 DLL 和图标，签名身份由本机凭据管理器保存。
+# 在本地复用已验签包的未改动 DLL，图标来自当前源码，签名身份由本机凭据管理器保存。
 param(
     [Parameter(Mandatory)] [string] $Cli,
-    [string] $Version = '0.3.1'
+    [string] $Version = '0.3.2'
 )
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw '需要三段数字版本号' }
@@ -20,6 +20,12 @@ try {
         [IO.Compression.ZipFileExtensions]::ExtractToDirectory($zip, $stage)
     } finally { $zip.Dispose() }
 } finally { $archive.Dispose() }
+
+$store = Join-Path $root 'plugins/quota.store'
+Copy-Item -LiteralPath (Join-Path $store 'icon.png') -Destination (Join-Path $stage 'quota.store/icon.png') -Force
+Get-ChildItem -LiteralPath (Join-Path $store 'logos') -File |
+    Where-Object { $_.Extension -eq '.png' -or $_.Name -eq 'NOTICE.txt' } |
+    Copy-Item -Destination (Join-Path $stage 'quota.store/logos') -Force
 
 $source = [IO.File]::ReadAllText((Join-Path $root 'plugins/quota.lua'))
 $source = $source -replace '(?m)^@id +quota\s*$', '@id          quota-personal'
