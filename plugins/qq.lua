@@ -3,7 +3,7 @@
 @id          qq
 @name        QQ 消息
 @description 好友、群、频道、新邮件和运营活动提醒可单独开关，有待处理消息时点带红点的 QQ 图标查看
-@version     0.2.2
+@version     0.2.3
 @author      NodeLane
 @api         1
 @min_host    0.4.2
@@ -82,6 +82,8 @@ local function message(row)
 end
 
 local pending, sequence = {}, 0
+local group_size, offset, revision = 16, 0, 0
+local selection
 local inbox, publish
 
 local function remove(id)
@@ -116,42 +118,122 @@ end
 -- 各种停靠方向共用企鹅和红点；展开时按同一 Key 迁入卡片。
 local badge = ui.zstack { key = "source", align = "end", frame = { w = "fit" }, qq.small,
   ui.progress(1, { color = p.color.destructive, frame = { w = 8, h = 8 } }) }
+
+-- 以首次点击时的记录为准。同 ID 的通知被替换后也视为新消息。
+local function clear_selected()
+  if not selection then return end
+  local kept = {}
+  for _, row in ipairs(pending) do
+    if selection[row.id] ~= row.sequence then kept[#kept + 1] = row end
+  end
+  pending, selection = kept, nil
+  publish()
+end
+
+local function ask_clear(s, mentions)
+  selection = {}
+  for _, row in ipairs(s.rows) do selection[row.id] = row.sequence end
+  if #s.rows > group_size or mentions > 0 then publish() else clear_selected() end
+end
+
+local function confirmation(s)
+  local scope = s.scope
+  local details = {}
+  if scope.outside > 0 then details[1] = scope.outside .. " 条不在本组" end
+  if scope.mentions > 0 then details[#details + 1] = scope.mentions .. " 条提到我" end
+  if #s.rows > scope.count then details[#details + 1] = "保留新消息" end
+  if #details == 0 then details[1] = "只处理确认前的通知" end
+  local label = "确认忽略 " .. scope.count .. " 条"
+  return {
+    size = "l", leading = ui.zstack { key = "source", qq.large },
+    center = p.titles("忽略 " .. scope.count .. " 条通知？", "只移出灵动岛，不改变 QQ 已读状态"),
+    bottom = ui.vstack { spacing = 12,
+      ui.text(table.concat(details, " · "), { style = "subtitle", color = p.color.secondary }),
+      p.actions {
+        { key = "review", label = "先查看", on_click = function() selection = nil; publish() end },
+        { key = "confirm:" .. s.revision, label = label, accent = p.color.destructive, on_click = clear_selected },
+      } },
+  }
+end
+
 local function inbox_view(s)
-  -- 分页器最多八页，汇总仍包括尚未补位的消息。
-  local count, mentions, pages = #s.rows, 0, { key = "pages" }
+  local start, count, mentions = s.offset or 0, #s.rows, 0
+  local last = math.min(start + group_size, count)
+  local pages = { key = "pages:" .. start }
+  local view = { active = true, compact = { leading = badge, vertical = badge }, minimal = badge }
+  if s.scope then
+    view.expanded = confirmation(s)
+    return view
+  end
   for _, row in ipairs(s.rows) do
     if row.mention then mentions = mentions + 1 end
   end
   local summary = { count .. " 条待处理" }
+  local title = ui.text("QQ 通知", { style = "title" })
+  -- 每组沿用宿主的八页滚动，换组时用新的分页器从第一页开始。
+  if count > group_size then
+    summary[1] = "当前 " .. (start + 1) .. "–" .. last .. " / 共 " .. count .. " 条"
+    local controls = { spacing = 6, title }
+    local function move(to, label)
+      controls[#controls + 1] = ui.button(ui.text(label, { style = "caption" }), function()
+        offset = to
+        publish()
+      end, { key = "group:" .. to, frame = { w = 66, h = 32 }, accessible_name = "查看" .. label .. "通知" })
+    end
+    if start > 0 then move(start - group_size, "前 " .. group_size .. " 条") end
+    if last < count then move(last, "后 " .. math.min(count - last, group_size) .. " 条") end
+    title = ui.hstack(controls)
+  end
   if mentions > 0 then
     summary[2], summary[3] = " · ", { text = mentions .. " 条提到我", color = blue }
   end
-  for first = 1, math.min(count, 16), 2 do
+  for first = start + 1, last, 2 do
     pages[#pages + 1] = ui.vstack { key = "page:" .. first, spacing = 8, frame = { w = "fill" },
-      entry(s.rows[first]), s.rows[first + 1] and entry(s.rows[first + 1]) }
+      entry(s.rows[first]), first < last and entry(s.rows[first + 1]) or nil }
   end
-  return {
-    active = true, compact = { leading = badge, vertical = badge }, minimal = badge,
-    expanded = {
-      size = count == 1 and "m" or "l", leading = ui.zstack { key = "source", qq.large },
-      center = ui.vstack { align = "start", spacing = 2, ui.text("QQ 通知", { style = "title" }),
-        ui.text(summary, { style = "subtitle", color = p.color.secondary }) },
-      trailing = count > 1 and ui.button(ui.text("全部忽略"), function() pending = {}; publish() end,
-        { key = "clear", frame = { w = 78, h = 36 }, accessible_name = "忽略岛上的全部积压通知" }) or nil,
-      bottom = #pages > 1 and ui.pager(pages) or pages[1],
-    },
+  local label = "忽略全部 " .. count .. " 条"
+  local clear_label = count < 100 and ui.text(label, { style = "caption" })
+    or ui.vstack { spacing = 0, ui.text("忽略全部", { style = "caption" }),
+      ui.text(count .. " 条", { style = "caption" }) }
+  view.expanded = {
+    size = count > group_size and "xl" or count == 1 and "m" or "l",
+    leading = ui.zstack { key = "source", qq.large },
+    center = ui.vstack { align = "start", spacing = 2, title,
+      ui.text(summary, { style = count >= 100 and "caption" or "subtitle", color = p.color.secondary }) },
+    trailing = count > 1 and ui.button(clear_label, function() ask_clear(s, mentions) end,
+      { key = "clear:" .. (s.revision or 0), frame = { w = 88, h = 36 }, accessible_name = label .. "岛上通知" }) or nil,
+    bottom = #pages > 1 and ui.pager(pages) or pages[1],
   }
+  return view
 end
 
 publish = function()
   if #pending == 0 then
+    selection, offset = nil, 0
     if inbox then inbox:finish(); inbox = nil end
-  elseif inbox then
-    inbox:set { rows = pending }
-  else
-    inbox = island.activity { id = "inbox", channel = "inbox", state = { rows = pending }, view = inbox_view }
+    return
   end
+  offset = math.min(offset, math.floor((#pending - 1) / group_size) * group_size)
+  revision = revision + 1
+  local state = { rows = pending, offset = offset, revision = revision, scope = false }
+  if selection then
+    local scope = { count = 0, outside = 0, mentions = 0 }
+    for i, row in ipairs(pending) do
+      if selection[row.id] == row.sequence then
+        scope.count = scope.count + 1
+        if i <= offset or i > offset + group_size then scope.outside = scope.outside + 1 end
+        if row.mention then scope.mentions = scope.mentions + 1 end
+      end
+    end
+    if scope.count > 0 then state.scope = scope else selection = nil end
+  end
+  if inbox then inbox:set(state)
+  else inbox = island.activity { id = "inbox", channel = "inbox", state = state, view = inbox_view } end
 end
+
+island.on("presentation", function(id, mode)
+  if id == "inbox" and mode ~= "expanded" and selection then selection = nil; publish() end
+end)
 
 island.preview(function(request)
   local samples = {

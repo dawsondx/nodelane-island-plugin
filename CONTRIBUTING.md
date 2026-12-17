@@ -42,6 +42,17 @@ Pop-Location
 
 用 `target/packages/` 中的新签名包替换 [plugins/packages/](plugins/packages/) 的旧包，每个 ID 只留一份。可直接导入或交给宿主 `scripts/package.ps1 -Plugins`。包与发布契约见 `island` 仓库的 `docs/design/plugin-publishing.md`。
 
+## 本地个人包
+
+在个人分支使用本机签名打包，默认读取源码的版本号。与商店发行分开，产物写入 `target/personal/`，不上传。AI 额度复用已有验签包中的原生模块，QQ 消息只携带脚本与图标。
+
+```powershell
+.\scripts\pack-personal.ps1 -Cli $cli -Plugin quota
+.\scripts\pack-personal.ps1 -Cli $cli -Plugin qq
+```
+
+`$cli` 指向本机 `island-cli.exe`。个人包使用独立 ID。测试 QQ 个人包时只启用一个 QQ 通知插件，避免同一来源被另一份订阅接管。
+
 ## 文档
 
 开发指南取本仓库 `docs/`，API 参考取宿主 `docs/plugin-api/`。两棵目录都以 `index.md` 为入口，可直接作为静态站的两个栏目。新页从同级目录页链接，文内只用相对路径引用本栏的 Markdown 和图片。源码链接放在[仓库首页](README.md)，跨仓库引用写仓库名和仓库内路径。

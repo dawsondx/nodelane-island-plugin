@@ -17,7 +17,7 @@ use activity::{button, change, click, expanded, present, step, view_after};
 use island_core::{
     activity::{ActivityId, HostCommand, Presentation},
     layout::{self, CompactKind, Identity, Layout, Monospace, NodeId, Paint, Slot, ViewPath},
-    prefs::{PrefsNode, SettingValue},
+    prefs::{PrefsInput, PrefsNode, SettingValue},
     stage::{PageChange, StageEvent},
     view::ViewKind,
 };
@@ -126,6 +126,9 @@ island.on("step", function(mode)
             {"provider":"workbuddy","pin":"off","windows":[{"name":"Credits","remaining":99}]}
         ]}]]})
         assert(not timer and not next(pending))
+    elseif mode == "cache_offline" then
+        pending.cache(nil, "timeout")
+        assert(not next(jobs) and not next(pending))
     elseif mode == "signin" then
         native.codex_token = function() return "desktop", "current", "plus", "2027-02-15T16:00:00Z" end
     elseif pending.desktop and mode ~= "sync" then
@@ -511,9 +514,122 @@ linked=[
     change(&mut host, "sync=false".parse().unwrap());
     let paused = view_after(&host, "idle");
     assert!(has(&paused, "额度同步已暂停"));
-    click(&host, &paused, "刷新额度与余额");
+    assert_eq!(paused.buttons().count(), 1);
+    button(&paused, "打开设置");
     step(&host, "idle");
     assert_eq!(host.unload("quota"), UnloadResult::Exited);
+}
+
+#[test]
+fn no_sources_guide_to_settings_without_a_spurious_timestamp() {
+    let f = fixture("codex=false\nclaude=false\nagy=false\nenvironment=false");
+    let mut host = f.start();
+    present(&host, Some(Presentation::Expanded));
+    let initial = view_after(&host, "idle");
+    assert!(has(&initial, "还没选择额度来源") && has(&initial, "Magpie"));
+    assert!(!has(&initial, " 读取") && !has(&initial, "尚未检测到订阅"));
+    assert_eq!(initial.buttons().count(), 1);
+    button(&initial, "选择额度来源");
+    change(&mut host, "magpie=true".parse().unwrap());
+    let next = view_after(&host, "idle");
+    button(&next, "添加账号");
+    assert_eq!(host.unload("quota"), UnloadResult::Exited);
+}
+
+#[test]
+fn a_muted_platform_without_links_can_be_found_and_resumed() {
+    let f = fixture(
+        "codex=false\nclaude=false\nagy=false\nenvironment=false\nmagpie=true\nmuted=['workbuddy']",
+    );
+    let mut host = f.start();
+    let session = host.router().open_preferences("quota").unwrap().unwrap();
+    let _initial = page(&session);
+    step(&host, "discover");
+    let found = page(&session);
+    let PrefsNode::Section {
+        description,
+        actions,
+        ..
+    } = found.tabs[1].children[0].content()
+    else {
+        panic!()
+    };
+    assert!(
+        description
+            .as_deref()
+            .unwrap()
+            .contains("WorkBuddy 已暂停，2 个账号未列出")
+    );
+    assert!(!format!("{found:?}").contains("private-"));
+    assert!(session.action(actions[0].on_click.clone(), None));
+    let manage = page(&session);
+    let PrefsNode::Section { children, .. } = manage.tabs[1].children[0].content() else {
+        panic!()
+    };
+    let PrefsNode::Section { children, .. } = children[1].content() else {
+        panic!()
+    };
+    assert!(matches!(children[0].content(), PrefsNode::Input {
+        label: Some(name), field: PrefsInput::Toggle(false), ..
+    } if name == "WorkBuddy"));
+    drop(session);
+    change(&mut host, "muted=[]".parse().unwrap());
+    let session = host.router().open_preferences("quota").unwrap().unwrap();
+    let _initial = page(&session);
+    step(&host, "discover");
+    let restored = page(&session);
+    let labels = format!("{restored:?}");
+    assert!(labels.contains("WorkBuddy 1") && labels.contains("WorkBuddy 2"));
+    assert!(!labels.contains("已暂停") && !labels.contains("private-"));
+    drop(session);
+    assert_eq!(host.unload("quota"), UnloadResult::Exited);
+}
+
+#[test]
+fn linked_only_action_skips_enabled_cli_and_recovers_offline() {
+    let f = fixture(
+        r#"
+automatic=false
+magpie=true
+linked=[{id="one",provider="workbuddy",slot="first",enabled=true}]
+"#,
+    );
+    let mut host = f.start();
+    present(&host, Some(Presentation::Expanded));
+    let initial = view_after(&host, "idle");
+    let session = host.router().open_preferences("quota").unwrap().unwrap();
+    let _initial = page(&session);
+    // 先从岛上读取，再在同一偏好页模拟断开和重试。夹具会检查其他来源没有发出查询。
+    click(&host, &initial, "读取已关联账号");
+    let view = view_after(&host, "cache");
+    assert!(has(&view, "140 积分") && !has(&view, "30%"));
+    let retry = page_read_action(&session, "读取已关联账号");
+    assert!(session.action(retry, None));
+    let failed = view_after(&host, "cache_offline");
+    assert!(has(&failed, "Magpie 离线") && has(&failed, "70%"));
+    assert!(!has(&failed, " 读取"));
+    let retry = page_read_action(&session, "重新读取已关联账号");
+    assert!(session.action(retry, None));
+    let recovered = view_after(&host, "cache");
+    assert!(has(&recovered, "140 积分") && !has(&recovered, "Magpie 离线"));
+    drop(session);
+    assert_eq!(host.unload("quota"), UnloadResult::Exited);
+}
+
+fn page_read_action(
+    session: &island_script::PrefsSession,
+    label: &str,
+) -> island_core::prefs::ActionId {
+    let current = page(session);
+    let PrefsNode::Section { children, .. } = current.tabs[1].children[0].content() else {
+        panic!()
+    };
+    let PrefsNode::Action(read) = children[1].content() else {
+        panic!()
+    };
+    assert_eq!(read.label, label);
+    assert!(!read.disabled && !read.loading);
+    read.on_click.clone()
 }
 
 #[test]

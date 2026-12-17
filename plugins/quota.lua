@@ -3,7 +3,7 @@
 @id          quota
 @name        AI 额度
 @description 订阅、积分与余额，可选读取本机 Magpie 缓存，按平台和账号控制同步
-@version     0.3.2
+@version     0.3.3
 @author      NodeLane
 @api         1
 @min_host    0.4.4
@@ -533,7 +533,8 @@ local function configure()
 end
 configure()
 
-local act, refresh, manual, publish, presentation, session
+local act, refresh, manual, read_linked, publish, presentation, session
+local targets
 local preferred = quota.page() or "overview"
 local logos = {}
 local function logo(id, size, key)
@@ -796,6 +797,54 @@ local function page_changed(_, key)
     if presentation ~= "expanded" then publish() end
 end
 
+-- 设置和空卡共用同一份查询范围。没有启用来源时，不把空批次误报成登录失败。
+local function guidance(settings)
+    if not settings.sync then return "额度同步已暂停", "账号设置已保留，请在设置中启用同步", "打开设置" end
+    local active, links = targets(settings)
+    if next(active) or #links > 0 then return nil, nil, nil, #links end
+    if settings.magpie then
+        if next(object(settings.linked)) then
+            return "没有启用的 Magpie 账号", "在「Magpie」页开启账号或恢复平台", "管理账号"
+        end
+        if next(object(settings.muted)) then
+            return "还没选择 Magpie 账号", "在「Magpie」页添加账号或恢复已暂停的平台", "管理平台与账号"
+        end
+        return "还没选择 Magpie 账号", "打开「Magpie」页，选择要显示的账号", "添加账号"
+    end
+    return "还没选择额度来源", "可读取 Magpie 缓存、本机订阅或 API 余额", "选择额度来源"
+end
+
+local plugin_icon = ui.image("quota.store/icon.png", { size = 46, fit = "contain", corner = 10 })
+local function empty_card(s, problem)
+    local settings = island.settings
+    local title, hint, label, linked = guidance(settings)
+    local can_refresh = not title
+    local action, key = island.open_settings, "choose"
+    if s.loading then
+        title, hint, label = "正在读取额度…", "读取完成后会在这里显示", nil
+    elseif not title then
+        if problem then
+            title, hint = problem, "点右上角刷新重试，或在设置中检查来源"
+        elseif not settings.automatic and linked > 0 then
+            title, hint = "已启用 " .. linked .. " 个账号，等待读取", "仅读取 Magpie 本机缓存，不查询其他来源"
+            label, action, key = "读取已关联账号", read_linked, "read-linked"
+        elseif not settings.automatic and not s.checked then
+            title, hint = "等待读取额度", "已关闭自动刷新，点右上角刷新查询已启用的来源"
+        elseif settings.automatic and settings.agy and not settings.background_cli
+            and not settings.codex and not settings.claude then
+            title, hint = "需要手动刷新", "点右上角刷新，允许本次调用 Antigravity CLI"
+        else
+            title = (settings.codex or settings.claude or settings.agy) and "尚未检测到订阅" or "未检测到余额密钥"
+            hint = "检查已启用来源的登录状态或密钥，再刷新重试"
+        end
+    end
+    local body = ui.vstack { key = "empty", spacing = 12, frame = { w = "fill" },
+        text(hint, "subtitle", color.secondary),
+        label and ui.button(text(label, "label"), action,
+            { key = key, frame = { w = 148, h = 38 }, accent = aqua, accessible_name = label }) }
+    return plugin_icon, p.titles("AI 额度", title), body, can_refresh
+end
+
 local function view(s)
     local summary, cash, problem = {}, {}
     for _, id in ipairs(plans) do
@@ -840,6 +889,8 @@ local function view(s)
         if not focus then add("wallets", wallet(cash)) end
     end
     local leading, center, bottom
+    local can_refresh = true
+    local empty = not focus and #pages == 0
     if focus then
         leading, center, bottom = detail(focus, s)
     elseif #pages > 1 then
@@ -849,14 +900,11 @@ local function view(s)
         bottom = pages[1]
     else
         icons[1] = s.loading and ui.spinner {} or ui.symbol("Settings")
-        bottom = ui.vstack { key = "empty", spacing = 10,
-            text(not island.settings.sync and "额度同步已暂停" or s.loading and "正在识别订阅…"
-                or problem or not island.settings.automatic and "点击刷新读取额度" or "尚未检测到订阅", "title"),
-            text("登录本机客户端，或在设置中添加平台 API Key", "subtitle", color.secondary) }
+        leading, center, bottom, can_refresh = empty_card(s, problem)
     end
     local vertical = { spacing = 5, unpack(icons) }
     if money_icon then vertical[#vertical + 1] = money_icon end
-    local stamp = s.loading and "刷新中…" or s.stamp and (s.stamp .. " 读取")
+    local stamp = s.loading and "刷新中…" or #pages > 0 and s.stamp and (s.stamp .. " 读取")
     if not leading and stamp then leading = text(stamp, "subtitle", color.secondary) end
     if groups > 1 and not focus then
         leading = ui.button(text(group .. "/" .. groups .. " ›", "subtitle"), function()
@@ -868,21 +916,22 @@ local function view(s)
             trailing = #icons > 0 and trailing or nil, vertical = ui.vstack(vertical) },
         minimal = icons[1] or money_icon,
         expanded = {
-            size = "xl", background = background,
+            size = empty and "l" or "xl", background = background,
             -- 宿主默认居中左栏，右侧弹性留白让返回按钮和更新时间与正文左对齐。
             leading = leading and ui.hstack { spacing = 0, leading, ui.spacer(0) }, center = center,
-            trailing = ui.hstack { spacing = 9,
+            trailing = can_refresh and ui.hstack { spacing = 9,
                 ui.button(ui.symbol("Refresh"), manual, { key = "refresh", loading = s.loading,
                     accessible_name = "刷新额度与余额", frame = { w = 38, h = 38 } }),
                 ui.button(ui.symbol("Settings"), island.open_settings, { key = "settings",
                     accessible_name = "打开 AI 额度设置", frame = { w = 38, h = 38 } }),
-            },
+            } or nil,
             bottom = bottom,
         },
     }
 end
 
-local rows, batch, timer, stamp, tick = {}
+-- stamp 用于调度全量查询，read_at 只表示可展示的读取时间。
+local rows, batch, timer, stamp, tick, read_at = {}
 
 publish = function()
     local expanded = presentation == "expanded"
@@ -892,9 +941,10 @@ publish = function()
     if tick then tick:cancel(); tick = nil end
     local next_reset
     if expanded then
+        local since = island.settings.automatic and stamp or os.time()
         for _, row in pairs(rows) do
             for _, w in ipairs(row.data and row.data.windows or {}) do
-                if w.reset and w.reset > (stamp or os.time()) and (not next_reset or w.reset < next_reset) then
+                if w.reset and w.reset > since and (not next_reset or w.reset < next_reset) then
                     next_reset = w.reset
                 end
             end
@@ -912,7 +962,8 @@ publish = function()
     end
     -- 首次加载可能在已展开时结束；之后宿主按页根 Key 保持位置。
     local opening = not expanded or not next(act.state.rows)
-    act:set { rows = rows, loading = batch ~= nil, stamp = stamp and os.date("%H:%M", stamp) or false,
+    act:set { rows = rows, loading = batch ~= nil, stamp = read_at and os.date("%H:%M", read_at) or false,
+        checked = stamp ~= nil,
         focus = focus, now = os.time(), first = focus and act.state.first or opening and preferred or false }
     if session and session:is_open() then session:set {} end
 end
@@ -937,7 +988,7 @@ local function schedule()
     timer = island.after(wait * 1000, function() timer = nil; refresh(true) end)
 end
 
-local function targets(settings)
+targets = function(settings)
     local links, blocked = selected(settings)
     local active, accounts = {}, {}
     for _, a in ipairs(object(settings.wallets)) do
@@ -960,27 +1011,42 @@ local function targets(settings)
     return active, links
 end
 
-refresh = function(auto)
+refresh = function(auto, cache_only)
     local settings = island.settings
     if batch or not settings.sync or auto and (not settings.automatic or not (presentation or session)) then return end
-    stop()
-    local current, next_rows = {}, {}
+    local current, next_rows, mixed, fresh = {}, {}
     local active, links = targets(settings)
+    if cache_only then
+        if discovery or #links == 0 then return end
+        -- 局部手动读取绝不启动 CLI、查询直连或丢弃其他来源的读数。
+        for id, row in pairs(rows) do
+            if not sources[id].cache then next_rows[id], mixed = row, true end
+        end
+        active = {}
+    else
+        if not next(active) and #links == 0 then return end
+        stop()
+    end
     local allow_cli = not auto or settings.background_cli
     batch = current
     publish()
-    if act.state.focus then scan(act.state.focus) end
+    if not cache_only and act.state.focus then scan(act.state.focus) end
     -- 同步返回「未安装」不能提前结束整批。
     local pending = 1
     local function complete()
         pending = pending - 1
         if pending > 0 then return end
-        batch, rows, stamp = nil, next_rows, os.time()
+        batch, rows = nil, next_rows
+        -- 同屏还有其他来源时，局部刷新不能把所有卡片标成刚刚读取。
+        local now = os.time()
+        if not cache_only then stamp = now end
+        read_at = fresh and not mixed and now or nil
         publish()
         schedule()
     end
     local function save(id, data, err, environment)
         if err == "missing" then return end
+        if data and not err then fresh = true end
         if not data then err = err or "暂无读数" end
         if err and rows[id] and err ~= "重置后未读取" and (not data or not data.low and not data.balance) then
             data = rows[id].data or data
@@ -1026,16 +1092,27 @@ manual = function()
     if session and not next(object(island.settings.linked)) then discover() end
 end
 
+read_linked = function() refresh(false, true) end
+
 local function first_discovery()
     local s = island.settings
     if session and s.automatic and not next(object(s.linked)) then discover() end
 end
 
+local restoring
 local function apply_settings()
+    local provider = restoring
+    restoring = nil
     clear_discovery()
+    local settings = island.settings
+    -- 恢复没有关联账号的平台，只影响候选列表。不要重启其他来源的查询。
+    if provider and settings.sync and settings.magpie and not muted(settings, provider) then
+        if settings.automatic and session and (not batch or #selected(settings) == 0) then discover() end
+        publish()
+        return
+    end
     stop()
     configure()
-    local settings = island.settings
     local active = targets(settings)
     -- 切为手动时保留可见读数，换密钥、换端口或关停后立即清除。
     for id, row in pairs(rows) do
@@ -1046,7 +1123,7 @@ local function apply_settings()
             rows[id] = nil
         end
     end
-    stamp = nil
+    stamp, read_at = nil, nil
     publish()
     schedule()
     first_discovery()
@@ -1105,7 +1182,7 @@ end
 collect_candidates = function(items, failure)
     local settings = island.settings
     candidates = {}
-    local seen, missing, counts, usable = {}, 0, {}, 0
+    local seen, missing, counts, usable, hidden = {}, 0, {}, 0, {}
     for _, a in ipairs(object(settings.linked)) do
         local pin = secret(object(a).slot)
         if pin then seen[pin] = true end
@@ -1116,7 +1193,10 @@ collect_candidates = function(items, failure)
             counts[provider] = (counts[provider] or 0) + 1
             if type(pin) ~= "string" or pin == "" or #pin > 1024 then
                 missing = missing + 1
-            elseif not seen[pin] and not muted(settings, provider) then
+            elseif not seen[pin] and muted(settings, provider) then
+                seen[pin] = true
+                hidden[provider] = (hidden[provider] or 0) + 1
+            elseif not seen[pin] then
                 seen[pin] = true
                 local name = provider_name(provider) .. " " .. counts[provider]
                 local data, err = account_reading(items, provider, pin)
@@ -1130,6 +1210,11 @@ collect_candidates = function(items, failure)
     end
     notice = failure or ("已发现 " .. #candidates .. " 个未关联账号，" .. usable .. " 个有可用额度" ..
         (missing > 0 and "，跳过 " .. missing .. " 个无稳定标识的账号" or ""))
+    for _, provider in ipairs(object(settings.muted)) do
+        if hidden[provider] then
+            notice = notice .. "。" .. provider_name(provider) .. " 已暂停，" .. hidden[provider] .. " 个账号未列出"
+        end
+    end
 end
 
 discover = function()
@@ -1205,7 +1290,7 @@ local function cache_settings(ctx)
         end
         if next(secrets) then save(changes, secrets, true) end
     end
-    local function platform_toggle(provider)
+    local function platform_toggle(provider, unlinked)
         return prefs.toggle { label = provider_name(provider), value = not muted(s, provider),
             on_change = function(on)
                 local paused = {}
@@ -1213,7 +1298,17 @@ local function cache_settings(ctx)
                     if v ~= provider then paused[#paused + 1] = v end
                 end
                 if not on then paused[#paused + 1] = provider end
-                ctx.config.set("muted", paused)
+                restoring = on and unlinked and provider or nil
+                if not pcall(ctx.config.set, "muted", paused) then
+                    restoring = nil
+                    feedback = "无法保存平台开关，请重试。"
+                    ctx.session:set {}
+                elseif on and unlinked and online then
+                    show("add")
+                else
+                    feedback = nil
+                    ctx.session:set {}
+                end
             end }
     end
     local function section(title, description, actions, children)
@@ -1223,21 +1318,23 @@ local function cache_settings(ctx)
 
     if panel == "manage" then
         local platforms, seen = {}, {}
-        for _, a in ipairs(links) do
-            local provider = object(a).provider
-            if type(provider) == "string" and not seen[provider] then
+        local function include(provider, unlinked)
+            if type(provider) == "string" and provider:match("^[%w_%-]+$") and not seen[provider] then
                 seen[provider] = true
-                platforms[#platforms + 1] = platform_toggle(provider)
+                platforms[#platforms + 1] = platform_toggle(provider, unlinked)
             end
         end
+        for _, a in ipairs(links) do include(object(a).provider) end
+        -- 最后一个账号解除关联后，仍要能在这里恢复平台。
+        for _, provider in ipairs(object(s.muted)) do include(provider, true) end
         local children = { prefs.setting { key = "port" } }
         if #platforms > 0 then
             children[#children + 1] = prefs.section { title = "平台开关",
-                description = "暂停整个平台会保留各账号的选择。", children = platforms }
+                description = "暂停会保留已关联账号的选择。恢复后，新账号仍需手动添加。", children = platforms }
         end
         return section("连接与平台", "仅访问本机 127.0.0.1，默认端口 3425。", { back() }, children)
     end
-    local items, counts, enabled, paused = {}, {}, 0, 0
+    local items, counts, enabled, paused, failed = {}, {}, 0, 0, false
     for _, a in ipairs(links) do
         local provider = object(a).provider
         if type(provider) == "string" then counts[provider] = (counts[provider] or 0) + 1 end
@@ -1265,6 +1362,7 @@ local function cache_settings(ctx)
             local active = online and not off and a.enabled
             if active then enabled = enabled + 1 end
             local row = rows["cache-" .. id]
+            if active and row and row.error then failed = true end
             local suffix = counts[provider] > 1 and row and row.suffix or ""
             local value = not online and "同步已暂停" or off and "平台已暂停" or not a.enabled and "已隐藏"
                 or row and preview_value(row.data, row.error) or batch and "读取中…" or "等待读取"
@@ -1292,7 +1390,12 @@ local function cache_settings(ctx)
     if #items > 0 and panel ~= "add" then
         local hint = "已开启同步 " .. enabled .. " / " .. #items .. " 个账号"
         if paused > 0 then hint = hint .. "    " .. paused .. " 个账号随平台暂停" end
-        if not s.automatic then hint = hint .. "    请在 AI 额度页手动刷新" end
+        if enabled > 0 and (not s.automatic or failed) then
+            hint = hint .. "    仅读取已启用账号的本机缓存"
+            list[#list + 1] = prefs.action { label = failed and "重新读取已关联账号" or "读取已关联账号",
+                icon = "Refresh", style = "primary",
+                loading = batch ~= nil, disabled = discovery ~= nil, on_click = read_linked }
+        end
         list[#list + 1] = prefs.collection { id = "linked", items = items }
         return section("Magpie 账号", hint, {
             prefs.action { label = "添加账号", on_click = find, disabled = batch ~= nil }, manage,
@@ -1307,10 +1410,12 @@ local function cache_settings(ctx)
             enabled = false, on_toggle = function(on) if on then connect({ a }) end end }
     end
     if #items > 0 then list = {} end
-    local actions = { #items > 0 and back() or manage,
-        prefs.action { label = "读取账号", on_click = find, loading = discovery ~= nil, disabled = batch ~= nil } }
+    local actions = #items > 0 and { back(), manage } or { manage }
+    actions[#actions + 1] = prefs.action { label = "读取账号", on_click = find, loading = discovery ~= nil,
+        disabled = batch ~= nil }
     if #ready > 0 then
-        list[#list + 1] = prefs.action { label = "一键显示可用账号（" .. #ready .. "）", style = "primary",
+        local label = s.automatic and "一键显示可用账号" or "关联可用账号"
+        list[#list + 1] = prefs.action { label = label .. "（" .. #ready .. "）", style = "primary",
             on_click = function() connect(ready) end }
         list[#list + 1] = prefs.collection { id = "available", items = available }
     end
@@ -1339,9 +1444,13 @@ local mount = f.page {
                 items[#items + 1] = prefs.setting { key = id }
                 if ctx.settings[id] then found[#found + 1] = sources[id].name .. " " .. (blocked[id] and "缓存优先" or status(id)) end
             end
-            return prefs.section { title = "同步与本机订阅", description = table.concat(found, "   "),
+            local empty, hint = guidance(ctx.settings)
+            if empty and ctx.settings.sync and not ctx.settings.magpie then
+                hint = "在「Magpie」页读取本机缓存，或在本页开启本机订阅、添加 API Key。"
+            end
+            return prefs.section { title = "同步与本机订阅", description = hint or table.concat(found, "   "),
                 actions = { prefs.action { label = "刷新", icon = "Refresh", loading = batch ~= nil,
-                    disabled = not ctx.settings.sync, on_click = manual } },
+                    disabled = empty ~= nil, on_click = manual } },
                 children = items }
         end,
         accounts,

@@ -10,7 +10,7 @@ use island_core::{
         ActivityId, AlertEndReason::*, AlertSnapshot, ChannelPolicy, DEFAULT_ALERT_TTL,
         HostCommand, Residency,
     },
-    layout::{Layout, Paint},
+    layout::{Identity, Layout, NodeId, Paint},
     stage::StageEvent,
     view::{Color, ImageFit},
 };
@@ -75,8 +75,20 @@ fn labels(view: &Layout) -> Vec<&str> {
         .collect()
 }
 
-#[test]
-fn qq_notifications_follow_their_id_from_banner_to_inbox() {
+fn action_key<'a>(view: &'a Layout, label: &str) -> &'a str {
+    view.buttons()
+        .find_map(|p| match (&p.id, &p.paint) {
+            (NodeId::Stable(Identity::Key(key)), Paint::Button(b))
+                if b.accessible_name.as_deref() == Some(label) =>
+            {
+                Some(key.0.as_ref())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("没有操作 {label}"))
+}
+
+fn fixture(mock: &str) -> Fixture {
     let files = Fixture::new();
     let dir = files.dir.join("plugins");
     fs::create_dir(dir.join("qq.store")).unwrap();
@@ -86,9 +98,15 @@ fn qq_notifications_follow_their_id_from_banner_to_inbox() {
     let (header, body) = script.split_once("]]").unwrap();
     fs::write(
         dir.join("qq.lua"),
-        format!("{header}]]{AVATAR}{FIXTURE}{body}"),
+        format!("{header}]]{AVATAR}{mock}{body}"),
     )
     .unwrap();
+    files
+}
+
+#[test]
+fn qq_notifications_follow_their_id_from_banner_to_inbox() {
+    let files = fixture(FIXTURE);
     let mut host = files.start();
     let inbox = ActivityId::new("qq", "inbox");
     let channels = &host.plugins()[0].policy.channels;
@@ -184,7 +202,7 @@ fn qq_notifications_follow_their_id_from_banner_to_inbox() {
     let text = labels(&list);
     assert_eq!(
         &text[..3],
-        ["QQ 通知", "3 条待处理 · 2 条提到我", "全部忽略"]
+        ["QQ 通知", "3 条待处理 · 2 条提到我", "忽略全部 3 条"]
     );
     assert_eq!(&text[3..7], ["骑行频道", "@我", "出发", "10:41"]);
 
@@ -223,7 +241,58 @@ fn qq_notifications_follow_their_id_from_banner_to_inbox() {
     assert_eq!(readonly.buttons().count(), 1);
     inbox::button(&readonly, "ignore:m");
     finish(&multi, Timeout);
-    click(&host, &expanded(&activity("inbox").views), "clear");
+    let pair = expanded(&activity("inbox").views);
+    click(&host, &pair, action_key(&pair, "忽略全部 2 条岛上通知"));
     assert_eq!(next(&host), HostCommand::End(inbox));
+    assert_eq!(host.unload("qq"), island_script::UnloadResult::Exited);
+}
+
+#[test]
+fn qq_groups_preserve_mentions_and_do_not_clear_arrivals_or_replacements() {
+    let files = fixture(
+        r#"
+island.alert = function(a) a.on_end("timeout") end
+island.notifications.watch = function(_, callback)
+  island.on("step", function(mode)
+    local items, updated = {}, {}
+    if mode == "fill" then
+      for i = 1, 20 do
+        items[i] = {id=tostring(i), texts={(i == 1 and "[有人@我] " or "") .. "消息" .. i, "正文"}}
+      end
+    elseif mode == "arrive" then
+      items[1] = {id="21", texts={"新到", "正文"}}
+      updated[1] = {id="2", texts={"新内容", "正文"}}
+    end
+    callback { added=items, updated=updated, removed={} }
+    island.activity {id="receipt"}
+  end)
+end
+"#,
+    );
+    let mut host = files.start();
+    let snapshot = |mode| expanded(&inbox::activity(&step(&host, mode)).views);
+    let first = snapshot("fill");
+    let text = labels(&first);
+    assert!(text.contains(&"当前 1–16 / 共 20 条 · 1 条提到我"));
+    assert!(text.contains(&"消息5") && !text.contains(&"消息4"));
+    click(&host, &first, "group:16");
+    let last = snapshot("sync");
+    assert!(labels(&last).contains(&"消息1"));
+    inbox::button(&last, "group:0");
+    click(&host, &last, action_key(&last, "忽略全部 20 条岛上通知"));
+    let confirm = snapshot("sync");
+    assert!(labels(&confirm).contains(&"16 条不在本组 · 1 条提到我"));
+    click(&host, &confirm, "review");
+    let restored = snapshot("sync");
+    assert_eq!(labels(&restored), labels(&last));
+    click(&host, &restored, "group:0");
+    let first = snapshot("sync");
+    click(&host, &first, action_key(&first, "忽略全部 20 条岛上通知"));
+    let during = snapshot("arrive");
+    assert!(labels(&during).contains(&"确认忽略 19 条"));
+    click(&host, &during, action_key(&during, "确认忽略 19 条"));
+    let remaining = snapshot("sync");
+    let text = labels(&remaining);
+    assert!(text.contains(&"2 条待处理") && text.contains(&"新到") && text.contains(&"新内容"));
     assert_eq!(host.unload("qq"), island_script::UnloadResult::Exited);
 }
