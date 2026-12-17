@@ -1,0 +1,37 @@
+# 在本地复用已验签包的未改动 DLL 和图标，签名身份由本机凭据管理器保存。
+param(
+    [Parameter(Mandatory)] [string] $Cli,
+    [string] $Version = '0.3.0'
+)
+$ErrorActionPreference = 'Stop'
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw '需要三段数字版本号' }
+$root = Split-Path $PSScriptRoot -Parent
+$base = Join-Path $root 'plugins/packages/quota-0.2.4.island'
+$target = Join-Path $root 'target/personal'
+$stage = Join-Path $target ([guid]::NewGuid().ToString())
+$file = Join-Path $target "quota-personal-$Version.island"
+if (Test-Path -LiteralPath $file) { throw '目标版本已经存在，请先提高版本号' }
+if ((& $Cli verify $base) -ne 'quota-0.2.4.island' -or $LASTEXITCODE) { throw '基础包验签失败' }
+[void][IO.Directory]::CreateDirectory($stage)
+$archive = [IO.Compression.ZipFile]::OpenRead($base)
+try {
+    $zip = [IO.Compression.ZipArchive]::new($archive.GetEntry('content/plugin.zip').Open())
+    try {
+        [IO.Compression.ZipFileExtensions]::ExtractToDirectory($zip, $stage)
+    } finally { $zip.Dispose() }
+} finally { $archive.Dispose() }
+
+$source = [IO.File]::ReadAllText((Join-Path $root 'plugins/quota.lua'))
+$source = $source -replace '(?m)^@id +quota\s*$', '@id          quota-personal'
+$source = $source -replace '(?m)^@name +AI 额度\s*$', '@name        AI 额度（个人版）'
+$source = $source -replace '(?m)^@author +NodeLane\s*$', '@author      dawsondx (based on NodeLane)'
+$source = $source -replace '(?m)^@version +[0-9.]+\s*$', "@version     $Version"
+$source = $source -replace '(?m)^(background_cli|agy|codex|claude|environment)( = .*default = )true', '$1$2false'
+if ($source -notmatch '@id +quota-personal' -or $source -notmatch 'background_cli = .*default = false') {
+    throw '请核对上游 Header 和开关'
+}
+[IO.File]::WriteAllText((Join-Path $stage 'init.lua'), $source, [Text.UTF8Encoding]::new($false))
+& $Cli pack $stage --output $file
+if ($LASTEXITCODE) { throw '签名失败' }
+if ((& $Cli verify $file) -ne "quota-personal-$Version.island" -or $LASTEXITCODE) { throw '个人版验签失败' }
+Get-FileHash -LiteralPath $file -Algorithm SHA256
