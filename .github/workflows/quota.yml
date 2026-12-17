@@ -23,18 +23,6 @@ jobs:
       - name: Quota integration
         working-directory: island-plugins/qa/host
         run: cargo test --locked --test plugin_quota
-      - name: Build verifier
-        working-directory: island
-        if: always()
-        run: cargo build --locked -p island --bin island-cli
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: island-cli
-          path: |
-            island/target/debug/island-cli.exe
-            island/target/debug/lua51.dll
-          retention-days: 2
       - name: Formatting and lint
         working-directory: island-plugins/qa/host
         if: always()
